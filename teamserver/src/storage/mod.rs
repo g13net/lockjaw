@@ -106,18 +106,36 @@ impl Storage {
     }
 
     pub async fn get_pending_tasks(&self, agent_id: &str) -> Result<Vec<Task>> {
+        // Delivery semantics: PENDING tasks are delivered on checkin and
+        // stamped SENT. If the checkin *response* is dropped in transit (agent
+        // offline mid-request, TLS reset), the agent never received those tasks
+        // and they would previously be stuck in SENT forever. Re-deliver any
+        // task that has remained SENT for longer than the redelivery window.
+        //
+        // CAVEAT: if the agent executed a task but its /result POST failed,
+        // re-delivery will execute the task a second time once the window
+        // lapses. This is the standard C2 trade-off; keep the window well
+        // above the time it takes an agent to execute and post a result.
+        const REDELIVERY_WINDOW_SECS: &str = "-60 seconds";
         let tasks = sqlx::query_as::<_, Task>(
-            "SELECT id, agent_id, command, arguments, status FROM tasks WHERE agent_id = ? AND status = 'PENDING'"
+            "SELECT id, agent_id, command, arguments, status FROM tasks \
+             WHERE agent_id = ? AND (status = 'PENDING' \
+             OR (status = 'SENT' AND sent_at < datetime('now', ?)))",
         )
         .bind(agent_id)
+        .bind(REDELIVERY_WINDOW_SECS)
         .fetch_all(&self.pool)
         .await?;
 
-        // Mark tasks as SENT
+        // Re-stamp everything we are about to deliver as SENT with a fresh
+        // timestamp so it is not redelivered on the agent's next checkin.
         sqlx::query(
-            "UPDATE tasks SET status = 'SENT', sent_at = CURRENT_TIMESTAMP WHERE agent_id = ? AND status = 'PENDING'"
+            "UPDATE tasks SET status = 'SENT', sent_at = CURRENT_TIMESTAMP \
+             WHERE agent_id = ? AND (status = 'PENDING' \
+             OR (status = 'SENT' AND sent_at < datetime('now', ?)))",
         )
         .bind(agent_id)
+        .bind(REDELIVERY_WINDOW_SECS)
         .execute(&self.pool)
         .await?;
 

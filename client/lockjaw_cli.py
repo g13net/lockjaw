@@ -32,7 +32,14 @@ class LockjawClient:
 
     def connect_ping(self):
         try:
-            return requests.get(f"{self.base_url}/connect", headers=self.headers, verify=self.verify, timeout=5).status_code == 200
+            res = requests.get(f"{self.base_url}/connect", headers=self.headers, verify=self.verify, timeout=5)
+            if res.status_code == 200:
+                try:
+                    self.session_key = res.json().get("session_key")
+                except Exception:
+                    pass
+                return True
+            return False
         except: return False
 
     def get_agents(self):
@@ -76,10 +83,11 @@ class LockjawClient:
 
     def generate_payload(self, host, port, domain="", protocol="http", format="exe", is_staged=False, key=None, sleep=5, jitter=20, name=None, use_ps=False):
         payload = {
-            "host": host, "port": int(port), "domain": domain, 
+            "host": host, "port": int(port), "domain": domain,
             "protocol": protocol, "format": format, "is_staged": is_staged,
             "use_ps": use_ps,
-            "key": key or "deadbeefdeadbeefdeadbeefdeadbeef",
+            # None lets the teamserver use its default session key
+            "key": key,
             "sleep": int(sleep), "jitter": int(jitter),
             "name": name
         }
@@ -127,7 +135,7 @@ class LockjawTUI:
         self.context = "global" # global, agent, listener
         self.current_agent = None
 
-        self.output_field = TextArea(text="Lockjaw C2 Shell v0.2.15\nType 'help' to list commands.\n", read_only=True, scrollbar=True)
+        self.output_field = TextArea(text="Lockjaw C2 Shell v0.2.17\nType 'help' to list commands.\n", read_only=True, scrollbar=True)
 
 
 
@@ -271,7 +279,7 @@ class LockjawTUI:
 
     def do_help(self):
         if self.context == "global":
-            self.print_text("Global Commands:\n  agents          List agents\n  interact <id>   Interact with agent (supports index or prefix)\n  remove <id>     Delete agent from DB\n  listeners       Enter listener context\n  generate        Generate payload\n  powershell      Get PS one-liner\n  exit            Exit")
+            self.print_text("Global Commands:\n  agents          List agents\n  interact <id>   Interact with agent (supports index or prefix)\n  remove <id>     Delete agent from DB\n  listeners       Enter listener context\n  generate        Generate payload (options: --name --format --protocol --sleep --key --staged)\n  powershell      Get PS one-liner\n  exit            Exit\n\nSession key: " + str(getattr(self.client, 'session_key', None) or '(unknown until connected)'))
         elif self.context == "agent":
             self.print_text("Agent Commands:\n  shell <cmd>     Run shell command\n  die             Kill agent\n  tasks           List tasks\n  result <id>     Get task result\n  back            Back to global\n\n"
                             "Foundational Commands:\n  sleep <s [j]>   Set sleep/jitter\n  pwd             Print working directory\n  cd <dir>        Change directory\n\n"
@@ -506,10 +514,16 @@ class LockjawTUI:
                 self.print_text(tabulate_simple(data, ["Protocol"]))
             else: self.print_text(f"!!! {protocols}")
         elif cmd == "start":
+            # start <type> <port> [domain] [--key <32-hex>]
             if len(args) < 2:
-                self.print_text("Usage: start <type> <port> [domain]")
+                self.print_text("Usage: start <type> <port> [domain] [--key <hex>]")
                 return
-            res = self.client.start_listener(args[0], args[1], args[2] if len(args)>2 else None)
+            key = None
+            if "--key" in args:
+                idx = args.index("--key")
+                if idx + 1 < len(args): key = args[idx+1]
+            pos = [a for i, a in enumerate(args) if a != "--key" and not (i > 0 and args[i-1] == "--key")]
+            res = self.client.start_listener(pos[0], pos[1], pos[2] if len(pos)>2 else None, key=key)
             self.print_text(res)
         elif cmd == "stop":
             if not args:
@@ -524,7 +538,7 @@ class LockjawTUI:
 
     def do_generate(self, args):
         if len(args) < 2:
-                self.print_text("Usage: generate <host> <port> [domain] [--name <str>] [--format <exe|dll|ps1>] [--protocol <http|https|dns>] [--sleep <int>] [--staged]")
+                self.print_text("Usage: generate <host> <port> [domain] [--name <str>] [--format <exe|dll|ps1>] [--protocol <http|https|dns>] [--sleep <int>] [--key <hex>] [--staged]")
                 return
         
         is_staged = "--staged" in args
@@ -552,13 +566,19 @@ class LockjawTUI:
         if "--name" in args:
             idx = args.index("--name")
             if idx + 1 < len(args): name = args[idx+1]
+
+        # Parse session key (defaults to the teamserver's default session key)
+        key = None
+        if "--key" in args:
+            idx = args.index("--key")
+            if idx + 1 < len(args): key = args[idx+1]
         
-        clean_args = [a for a in args if a not in ["--staged", "--format", fmt, "--name", name, "--sleep", sleep, "--protocol", protocol]]
+        clean_args = [a for a in args if a not in ["--staged", "--format", fmt, "--name", name, "--sleep", sleep, "--protocol", protocol, "--key", key]]
         host, port = clean_args[0], clean_args[1]
         domain = clean_args[2] if len(clean_args) > 2 else ""
         
         self.print_text(f"Generating {fmt} {'stager' if is_staged else 'implant'} (protocol: {protocol}, sleep: {sleep}s)...")
-        res = self.client.generate_payload(host, port, domain, protocol=protocol, format=fmt, is_staged=is_staged, name=name, sleep=sleep)
+        res = self.client.generate_payload(host, port, domain, protocol=protocol, format=fmt, is_staged=is_staged, name=name, sleep=sleep, key=key)
         if isinstance(res, dict) and res.get("status") == "success":
             name = res["file_name"]
             with open(name, "wb") as f: f.write(base64.b64decode(res["payload_base64"]))
@@ -586,6 +606,8 @@ async def main():
     # Use to_thread for the initial check to not block the event loop
     if not await asyncio.to_thread(client.connect_ping):
         print("Warning: Could not connect to Teamserver. Check host, port, and API key.")
+    else:
+        print(f"Default session key: {client.session_key}")
     
     tui = LockjawTUI(client)
     # Start background polling

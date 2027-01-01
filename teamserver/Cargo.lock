@@ -2283,7 +2283,7 @@ dependencies = [
 
 [[package]]
 name = "teamserver"
-version = "0.2.15"
+version = "0.2.17"
 dependencies = [
  "anyhow",
  "async-trait",

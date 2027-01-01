@@ -44,9 +44,15 @@ pub fn rc4(data: &mut [u8], key: &[u8]) {
 }
 
 pub fn hex_to_bytes(hex: &str) -> [u8; 16] {
+    // Tolerant parse: short or malformed keys zero-pad instead of panicking on
+    // a slice index (which would take down an axum handler). Callers should
+    // validate the key via crate::utils::validate_session_key first.
     let mut out = [0u8; 16];
     for i in 0..16 {
-        out[i] = u8::from_str_radix(&hex[i*2..i*2+2], 16).unwrap_or(0);
+        out[i] = hex
+            .get(i * 2..i * 2 + 2)
+            .and_then(|s| u8::from_str_radix(s, 16).ok())
+            .unwrap_or(0);
     }
     out
 }
@@ -296,13 +302,13 @@ async fn handle_result(State(state): State<ListenerState>, body: Bytes) -> impl 
 }
 
 async fn handle_staging() -> impl IntoResponse {
-    // Build path relative to the teamserver exe location so it resolves correctly
-    // regardless of the working directory the teamserver was launched from.
-    // Falls back to the same relative path used by operator/mod.rs serve_stage.
-    let path = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("../implant/zig-out/bin/lockjaw_implant.exe")))
-        .unwrap_or_else(|| PathBuf::from("../implant/zig-out/bin/lockjaw_implant.exe"));
+    // Locate the implant directory robustly. The previous exe-relative join
+    // ("release/../implant") resolved to /tmp/lockjaw_target/implant because
+    // cargo's target-dir is redirected outside the repo — so /stage silently
+    // 404'd whenever the fallback CWD wasn't the teamserver directory.
+    // find_implant_dir() walks up from BOTH the exe location and the CWD,
+    // and only falls back to the historical CWD-relative path if neither hit.
+    let path = crate::utils::find_implant_dir().join("zig-out/bin/lockjaw_implant.exe");
 
     match tokio::fs::read(&path).await {
         Ok(data) => {

@@ -14,7 +14,7 @@ pub fn build(b: *std.Build) void {
     const c2_host      = b.option([]const u8, "c2_host",      "Teamserver HTTPS IP/Host")         orelse "127.0.0.1";
     const c2_port      = b.option(u16,        "c2_port",      "Teamserver HTTPS Port")             orelse 8080;
     const c2_domain    = b.option([]const u8, "c2_domain",    "Domain Fronted Host Header")        orelse "";
-    const c2_key       = b.option([]const u8, "c2_key",       "RC4 session key (32-char hex)")     orelse "deadbeefdeadbeefdeadbeefdeadbeef";
+    const c2_key       = b.option([]const u8, "c2_key",       "RC4 session key (32-char hex, REQUIRED)") orelse "";
     const c2_transport = b.option([]const u8, "c2_transport", "Transport (http|https|dns)")          orelse "http";
     const c2_sleep     = b.option(u32,        "c2_sleep",     "Beacon sleep interval (seconds)")  orelse 5;
     const c2_jitter    = b.option(u32,        "c2_jitter",    "Jitter percentage (0-100)")         orelse 20;
@@ -24,8 +24,25 @@ pub fn build(b: *std.Build) void {
     const is_dll       = b.option(bool, "is_dll",       "Build a DLL instead of an EXE")       orelse false;
     const is_shellcode = b.option(bool, "is_shellcode", "Build PIC shellcode (stager)")        orelse false;
     const use_ps_stager = b.option(bool, "use_ps_stager", "Use PowerShell-based stager instead of WinHttp") orelse false;
+    // OPSEC: flow logging to %TEMP%\lockjaw_agent.log is strictly opt-in for debugging.
+    const debug_logs   = b.option(bool, "debug_logs",   "Write flow logs to %TEMP%\\lockjaw_agent.log (OPSEC: default off)") orelse false;
+
+    // Security: refuse to build without an explicit session key. There is no
+    // hardcoded fallback — every build must carry its own key. Payloads are
+    // normally generated through the teamserver, which passes its session key.
+    if (c2_key.len != 32) {
+        std.debug.print("error: -Dc2_key is required (exactly 32 hex characters). Generate payloads via the teamserver, or pass -Dc2_key=<32 hex chars>.\n", .{});
+        std.process.exit(1);
+    }
+    for (c2_key) |ch| {
+        if (!std.ascii.isHex(ch)) {
+            std.debug.print("error: -Dc2_key must be hexadecimal (0-9a-f).\n", .{});
+            std.process.exit(1);
+        }
+    }
 
     const build_options = b.addOptions();
+    build_options.addOption(bool, "debug_logs", debug_logs);
     build_options.addOption([]const u8, "c2_host",      c2_host);
     build_options.addOption(u16,        "c2_port",      c2_port);
     build_options.addOption([]const u8, "c2_domain",    c2_domain);

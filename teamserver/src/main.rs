@@ -52,6 +52,12 @@ struct Args {
     #[arg(long, default_value = "lockjaw_secret_key")]
     api_key: String,
 
+    /// Default RC4 session key (32 hex chars) for the default listener and for
+    /// operators who do not pass their own key when starting listeners or
+    /// generating payloads. If omitted, a random key is generated at startup.
+    #[arg(long)]
+    session_key: Option<String>,
+
     /// Path to the SSL certificate for the Operator API
     #[arg(long, default_value = "op_cert.pem")]
     op_cert: String,
@@ -106,6 +112,24 @@ async fn main() -> Result<()> {
 
     info!("Starting Lockjaw Teamserver v{}...", env!("CARGO_PKG_VERSION"));
 
+    // Resolve the default RC4 session key. There is no hardcoded fallback:
+    // an explicit --session-key must be valid hex, otherwise a fresh random
+    // key is generated for this run and logged so the operator can use it.
+    let session_key = match args.session_key {
+        Some(k) => {
+            if !utils::validate_session_key(&k) {
+                error!("Invalid --session-key: must be exactly 32 hex characters");
+                std::process::exit(1);
+            }
+            k
+        }
+        None => {
+            let k = utils::generate_session_key();
+            info!("No --session-key supplied; generated random session key for this run: {}", k);
+            k
+        }
+    };
+
     // Ensure SSL certificates exist
     info!("Ensuring SSL certificates exist...");
     get_or_generate_self_signed(&args.op_cert, &args.op_key, "Lockjaw Operator API")?;
@@ -156,11 +180,11 @@ async fn main() -> Result<()> {
         let cert = PathBuf::from(&args.agent_cert);
         let key = PathBuf::from(&args.agent_key);
         
-        // Use default key for now
-        let session_key = "deadbeefdeadbeefdeadbeefdeadbeef".to_string();
+        // Use the server-wide session key (explicit --session-key or random).
+        let listener_key = session_key.clone();
         
         tokio::spawn(async move {
-            if let Err(e) = lm.start_https(addr, cert, key, session_key).await {
+            if let Err(e) = lm.start_https(addr, cert, key, listener_key).await {
                 error!("Failed to start default HTTPS listener: {}", e);
             }
         });
@@ -178,7 +202,8 @@ async fn main() -> Result<()> {
         PathBuf::from(&args.agent_cert),
         PathBuf::from(&args.agent_key),
         shutdown_handle.clone(),
-        Arc::clone(&listener_manager)
+        Arc::clone(&listener_manager),
+        session_key
     );
 
     let op_token = token.clone();

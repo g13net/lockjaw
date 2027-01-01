@@ -86,6 +86,11 @@ pub fn getSsn(ntdll_base: *anyopaque, func_hash: u32) !u32 {
 /// SSN in EAX, R10 = RCX (per Windows convention), then jump to gadget.
 /// Supports up to 11 arguments for complex syscalls.
 pub fn doSyscall(ssn: u32, gadget: usize, args: []const usize) u32 {
+    // Unresolved SSNs/gadgets are stored as 0 (see getSsn failure handling in
+    // main). Executing syscall 0 or jumping to a null gadget would crash the
+    // agent; fail cleanly with STATUS_NOT_IMPLEMENTED (0xC0000002) instead.
+    if (ssn == 0 or gadget == 0) return 0xC0000002;
+
     var result: u32 = 0;
     
     // Safety Wrapper: Unconditionally zero-pad arguments to 12 elements.
