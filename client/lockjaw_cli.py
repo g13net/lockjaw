@@ -1,6 +1,5 @@
 import requests
 import sys
-import json
 import base64
 import argparse
 import shlex
